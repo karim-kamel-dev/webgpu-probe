@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>فحص WebGPU</title>
+<style>
+:root{--bg:#12100f;--fg:#f3efe9;--dim:#a49c92;--line:#2b2723;--ok:#6fe3c0;--warn:#ffc861;--bad:#ff7a6b}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Noto Naskh Arabic","Noto Sans Arabic",sans-serif;font-size:19px;line-height:1.6;padding:22px 18px 34px;-webkit-text-size-adjust:100%}
+h1{font-size:26px;margin:0 0 4px}
+.sub{margin:0 0 18px;color:var(--dim);font-size:16px}
+.status{border:2px solid var(--line);border-radius:18px;padding:18px 16px;margin-bottom:16px;background:#191614}
+.status.ok{border-color:var(--ok)}
+.status.warn{border-color:var(--warn)}
+.status.bad{border-color:var(--bad)}
+.badge{font-size:15px;color:var(--dim);margin-bottom:6px}
+.verdict{font-size:31px;font-weight:700;line-height:1.25}
+.status.ok .verdict{color:var(--ok)}
+.status.warn .verdict{color:var(--warn)}
+.status.bad .verdict{color:var(--bad)}
+.note{margin-top:8px;font-size:17px;color:var(--dim)}
+.card{border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:16px;background:#181513}
+h2{font-size:17px;margin:0 0 10px;color:var(--dim);font-weight:600}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:8px 12px;font-size:17px}
+dt{color:var(--dim)}
+dd{margin:0;font-weight:600;word-break:break-word}
+dd.ok{color:var(--ok)}dd.bad{color:var(--bad)}dd.warn{color:var(--warn)}
+#howto p{margin:0;font-size:18px}
+button{width:100%;padding:16px;font-size:19px;font-weight:700;border-radius:14px;border:0;background:var(--ok);color:#12100f;font-family:inherit}
+button:active{opacity:.8}
+.foot{margin:14px 0 0;font-size:13px;color:var(--dim);text-align:center;word-break:break-all;line-height:1.5}
+</style>
+</head>
+<body>
+<h1>فحص WebGPU</h1>
+<p class="sub">هل الموبايل ده بيشغّل WebGPU جوه التطبيق؟</p>
+
+<div class="status" id="status">
+  <div class="badge" id="badge">بيجرّب</div>
+  <div class="verdict" id="verdict">بيفحص دلوقتي…</div>
+  <div class="note" id="note">بيسأل WebView عن كارت الشاشة.</div>
+</div>
+
+<div class="card">
+  <h2>التفاصيل</h2>
+  <dl id="rows"></dl>
+</div>
+
+<div class="card" id="howto" hidden>
+  <h2>ابعت ده في الشات</h2>
+  <p id="howtoText"></p>
+</div>
+
+<button id="copy">انسخ التقرير</button>
+<p class="foot" id="ua"></p>
+
+<script>
+var rows = document.getElementById('rows');
+var lines = [];
+var finished = false;
+
+function addRow(label, value, kind) {
+  var dt = document.createElement('dt');
+  dt.textContent = label;
+  var dd = document.createElement('dd');
+  dd.textContent = value;
+  dd.dir = /[\u0600-\u06FF]/.test(value) ? 'rtl' : 'ltr';
+  if (kind) dd.className = kind;
+  rows.appendChild(dt);
+  rows.appendChild(dd);
+  lines.push(label + ': ' + value);
+}
+
+function setStatus(kind, badge, verdict, note) {
+  var box = document.getElementById('status');
+  box.className = 'status ' + kind;
+  document.getElementById('badge').textContent = badge;
+  document.getElementById('verdict').textContent = verdict;
+  document.getElementById('note').textContent = note;
+}
+
+function finish(kind, badge, verdict, note, chatLine) {
+  if (finished) return;
+  finished = true;
+  setStatus(kind, badge, verdict, note);
+  var how = document.getElementById('howto');
+  document.getElementById('howtoText').textContent = chatLine;
+  how.hidden = false;
+  window.scrollTo(0, 0);
+}
+
+function nativeInfo() {
+  try { return JSON.parse(window.AndroidProbe.info()); } catch (e) { return null; }
+}
+
+function webgl2() {
+  try {
+    var c = document.createElement('canvas');
+    return !!(c.getContext('webgl2'));
+  } catch (e) { return false; }
+}
+
+function gb(bytes) {
+  if (!bytes) return '—';
+  return (bytes / 1073741824).toFixed(1) + ' GB';
+}
+
+function errText(e) {
+  if (!e) return 'خطأ من غير رسالة';
+  var m = e.message || String(e);
+  return m.length > 90 ? m.slice(0, 90) + '…' : m;
+}
+
+function cardLine(adapter) {
+  var info = adapter.info;
+  if (!info) return 'من غير تفاصيل';
+  var parts = [];
+  if (info.vendor) parts.push(info.vendor);
+  if (info.architecture) parts.push(info.architecture);
+  if (info.device) parts.push(info.device);
+  if (info.description) parts.push(info.description);
+  return parts.length ? parts.join(', ') : 'من غير تفاصيل';
+}
+
+async function compute(adapter) {
+  var device = await adapter.requestDevice();
+  var module = device.createShaderModule({ code: [
+    '@group(0) @binding(0) var<storage, read_write> data: array<f32>;',
+    '@compute @workgroup_size(1) fn main() { data[0] = data[0] * 2.0; }'
+  ].join('\n') });
+  var buf = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(buf, 0, new Float32Array([4]));
+  var pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: module, entryPoint: 'main' } });
+  var bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
+  var read = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  var enc = device.createCommandEncoder();
+  var pass = enc.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, bind);
+  pass.dispatchWorkgroups(1);
+  pass.end();
+  enc.copyBufferToBuffer(buf, 0, read, 0, 4);
+  var started = performance.now();
+  device.queue.submit([enc.finish()]);
+  await read.mapAsync(GPUMapMode.READ);
+  var out = new Float32Array(read.getMappedRange().slice(0));
+  var ms = Math.round(performance.now() - started);
+  try { read.unmap(); device.destroy(); } catch (e) {}
+  return { value: out[0], ms: ms };
+}
+
+setTimeout(function () {
+  if (finished) return;
+  finish('bad', 'مفيش رد', 'الفحص واقف', 'WebGPU مجاوبش في 12 ثانية. ده نتيجة برضه: معناه إنه معلّق على الموبايل ده.', 'WebGPU معلّق — مفيش رد في 12 ثانية');
+}, 12000);
+
+(async function main() {
+  var nat = nativeInfo();
+  if (nat) {
+    addRow('الموبايل', ((nat.manufacturer || '') + ' ' + (nat.model || '')).trim() || '—');
+    addRow('أندرويد', (nat.android || '—') + ' · API ' + (nat.sdk || '—'));
+    addRow('WebView', (nat.webviewVersion || 'مش معروف') + (nat.webviewPackage ? ' · ' + nat.webviewPackage : ''));
+  }
+  addRow('سياق آمن', window.isSecureContext ? 'نعم' : 'لأ', window.isSecureContext ? 'ok' : 'bad');
+  addRow('WebGL2', webgl2() ? 'شغال' : 'مش شغال', webgl2() ? 'ok' : 'warn');
+  document.getElementById('ua').textContent = navigator.userAgent;
+
+  var gpu = navigator.gpu;
+  addRow('navigator.gpu', gpu ? 'موجود' : 'مش موجود', gpu ? 'ok' : 'bad');
+  if (!gpu) {
+    finish('bad', 'مش موجود', 'WebGPU مش موجود',
+      'المتصفح اللي جوه التطبيق مفيهوش WebGPU خالص. لو نسخة WebView قديمة، حدّثها من Play Store وجرّب تاني.',
+      'WebGPU مش موجود — WebView ' + ((nat && nat.webviewVersion) || 'مش معروف'));
+    return;
+  }
+
+  addRow('صيغة الرسم', (function () { try { return navigator.gpu.getPreferredCanvasFormat(); } catch (e) { return '—'; } })());
+
+  var adapter = null;
+  var lastErr = '';
+  try {
+    adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+  } catch (e) { lastErr = errText(e); }
+  if (!adapter) {
+    try { adapter = await gpu.requestAdapter(); } catch (e) { lastErr = errText(e); }
+  }
+  if (!adapter) {
+    addRow('requestAdapter', 'رجّع null', 'warn');
+    if (lastErr) addRow('رسالة الخطأ', lastErr, 'warn');
+    finish('warn', 'نص طريق', 'WebGPU موجود بس مفيش كارت',
+      'المتصفح بيعرف WebGPU، بس ملقاش كارت شاشة يقدر يستخدمه. يا إما الكارت مش مدعوم يا إما الجرافيكس متقفل في التطبيق.',
+      'WebGPU موجود بس requestAdapter رجّع null — WebView ' + ((nat && nat.webviewVersion) || 'مش معروف'));
+    return;
+  }
+
+  addRow('requestAdapter', 'لقي كارت', 'ok');
+  addRow('الكارت', cardLine(adapter));
+  var feats = 0;
+  try { feats = adapter.features.size; } catch (e) {}
+  addRow('عدد المميزات', String(feats));
+  try { addRow('أقصى حجم بفر', gb(adapter.limits.maxBufferSize)); } catch (e) {}
+
+  var result = null;
+  try {
+    result = await compute(adapter);
+  } catch (e) {
+    addRow('اختبار حساب', 'فشل', 'bad');
+    addRow('رسالة الفشل', errText(e), 'bad');
+    finish('warn', 'نص طريق', 'WebGPU موجود بس الاختبار فشل',
+      'الكارت اتلقط، بس الجهاز مش قادر ينفّذ عملية حساب بسيطة. ده معناه إنه مش جاهز لتوليد صور.',
+      'WebGPU موجود بس اختبار الحساب فشل — ' + cardLine(adapter));
+    return;
+  }
+
+  var good = Math.abs(result.value - 8) < 0.001;
+  addRow('اختبار حساب', good ? 'نجح' : 'طلع رقم غلط', good ? 'ok' : 'bad');
+  addRow('الناتج', String(result.value));
+  addRow('الوقت', result.ms + ' مللي ثانية');
+  if (!good) {
+    finish('warn', 'نص طريق', 'WebGPU بيرد غلط', 'الكارت اشتغل بس الحساب طلع ' + result.value + ' بدل 8.', 'WebGPU بيرد غلط — ' + cardLine(adapter));
+    return;
+  }
+
+  finish('ok', 'تمام', 'WebGPU شغال',
+    'الكارت بيشتغل وينفّذ حساب فعلي في ' + result.ms + ' مللي ثانية. يعني Diffusers.js يقدر يشتغل جوه التطبيق.',
+    'WebGPU شغال — ' + cardLine(adapter) + ' — WebView ' + ((nat && nat.webviewVersion) || 'مش معروف'));
+})();
+
+document.getElementById('copy').addEventListener('click', function () {
+  var text = lines.join('\n') + '\n' +
+    document.getElementById('verdict').textContent + ' — ' + document.getElementById('note').textContent;
+  var btn = this;
+  function flash(msg) { var old = btn.textContent; btn.textContent = msg; setTimeout(function () { btn.textContent = old; }, 1400); }
+  try {
+    if (window.AndroidProbe && window.AndroidProbe.copy(text) === 'OK') { flash('اتنسخ'); return; }
+  } catch (e) {}
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { flash('اتنسخ'); }, function () { flash('مقدرتش أنسخ'); });
+  } else {
+    flash('مقدرتش أنسخ');
+  }
+});
+</script>
+</body>
+</html>
